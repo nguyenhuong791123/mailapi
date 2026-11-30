@@ -1,4 +1,5 @@
 """Builds a message from the `/send` request and parses received messages."""
+import base64
 import html
 import mimetypes
 import re
@@ -134,5 +135,31 @@ def summarize(msg: EmailMessage) -> dict:
         elif part.get_content_type() == 'text/html' and rich is None:
             rich = _decode(part)
     out['content'] = plain if plain is not None else (rich or '')
+    out['attachments'] = attachments
+    return out
+
+
+def detail(msg: EmailMessage, max_attachment: int) -> dict:
+    """A received message for the mail list: headers, text and html bodies, and the attachments (base64 up to
+    `max_attachment` bytes each; larger ones are listed without data)."""
+    out = {k.lower(): str(msg[k]) for k in ('From', 'To', 'Cc', 'Date', 'Subject', 'Message-ID') if msg[k]}
+    plain, rich, attachments = None, None, []
+    for part in msg.walk():
+        if part.is_multipart():
+            continue
+        if part.get_content_disposition() == 'attachment' or part.get_filename():
+            payload = part.get_payload(decode=True) or b''
+            attachments.append({
+                'filename': part.get_filename() or 'attachment',
+                'content_type': part.get_content_type(),
+                'size': len(payload),
+                'data': base64.b64encode(payload).decode() if len(payload) <= max_attachment else None,
+            })
+        elif part.get_content_type() == 'text/plain' and plain is None:
+            plain = _decode(part)
+        elif part.get_content_type() == 'text/html' and rich is None:
+            rich = _decode(part)
+    out['text'] = plain if plain is not None else ''
+    out['html'] = rich or ''
     out['attachments'] = attachments
     return out
