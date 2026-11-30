@@ -87,3 +87,11 @@ Authorization: Bearer <access_token>
 | `MAIL_IMAP_MAILBOX` | INBOX | |
 | `CORS_ORIGINS` | なし | ブラウザから呼べるオリジン（カンマ区切り、正規表現可） |
 | `MAIL_MAX_MAILS` / `MAIL_MAX_RECIPIENTS` / `MAIL_MAX_FETCH` / `MAX_CONTENT_MB` | 20 / 50 / 100 / 25 | 上限 |
+
+## メール一覧（be からの内部 API）
+
+`POST /internal/pop3/<tenant>`（ヘッダー `X-Internal-Secret` = `INTERNAL_API_SECRET`、アクセストークン不要）: テナントの POP3 アカウントのうち、まだ取り込んでいないメール（`known` に UIDL がないもの）を新しい順に返す。メールはサーバーに残す。
+
+- 送信: `{"known": ["<uidl>", ...], "limit": 50, "max_attachment_mb": 10}`
+- 応答: `{"account", "total", "new", "result": [{uidl, number, size, from, to, cc, date, subject, message-id, text, html, attachments: [{filename, content_type, size, data(base64 | null)}]}]}`
+

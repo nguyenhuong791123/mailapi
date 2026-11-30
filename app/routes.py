@@ -1,9 +1,11 @@
 """HTTP endpoints. Request bodies keep the original format; server accounts are never taken from them."""
+import hmac
 import logging
 
 from flask import Blueprint, current_app, g, jsonify, render_template, request
 
-from .mail.client import fetch_imap, fetch_pop3, send_mails
+from .errors import ApiError
+from .mail.client import fetch_imap, fetch_pop3, send_mails, sync_pop3
 
 log = logging.getLogger(__name__)
 bp = Blueprint('mail', __name__)
@@ -61,3 +63,21 @@ def pop3():
     """`{"limit": 10}` (optional)"""
     body = _body()
     return jsonify({'result': fetch_pop3(_config(), body.get('limit'))})
+
+
+@bp.post('/internal/pop3/<tenant>')
+def internal_pop3(tenant):
+    """メール一覧 (be): the POP3 messages of `tenant` not received yet. `{known: [uidl], limit, max_attachment_mb}`.
+    Protected by INTERNAL_API_SECRET (header X-Internal-Secret), not by an access token."""
+    secret = current_app.config['MAIL'].internal_secret
+    given = request.headers.get('X-Internal-Secret', '')
+    if not secret or not hmac.compare_digest(given.encode(), secret.encode()):
+        raise ApiError('FORBIDDEN', 403)
+    body = request.get_json(silent=True) or {}
+    known = body.get('known') if isinstance(body.get('known'), list) else []
+    try:
+        mb = min(max(float(body.get('max_attachment_mb') or 10), 0), 25)
+    except (TypeError, ValueError):
+        mb = 10
+    cfg = current_app.config['TENANTS'].config_for(tenant)
+    return jsonify(sync_pop3(cfg, known, body.get('limit'), int(mb * 1024 * 1024)))

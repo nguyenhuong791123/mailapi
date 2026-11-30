@@ -9,7 +9,7 @@ from email import message_from_bytes, policy
 
 from ..config import Config, Server
 from ..errors import ApiError
-from .message import build_message, summarize
+from .message import build_message, detail, summarize
 
 log = logging.getLogger(__name__)
 
@@ -178,11 +178,11 @@ def fetch_imap(cfg: Config, mailbox=None, limit=None, unseen=True) -> list:
         raise ApiError('Could not connect to the IMAP server', 502) from None
 
 
-def fetch_pop3(cfg: Config, limit=None) -> list:
-    """Newest messages on the POP3 server (left on the server)."""
+@contextmanager
+def _pop3(cfg: Config):
+    """A logged-in POP3 session of the tenant's account (SSL on 995 / encryption ssl, else STLS when offered)."""
     server = cfg.pop3
     _require(server, 'POP3')
-    n = _limit(limit, cfg.max_fetch, 10)
     try:
         if server.security == 'ssl' or server.port in POP3_SSL_PORTS:
             client = poplib.POP3_SSL(server.host, server.port, timeout=cfg.timeout,
@@ -193,28 +193,61 @@ def fetch_pop3(cfg: Config, limit=None) -> list:
                 offers_tls = 'STLS' in client.capa()
             except poplib.error_proto:
                 offers_tls = False
-            # STLS when offered (also with encryption "none"), required with "tls"
             if offers_tls or server.security == 'starttls':
                 client.stls(context=ssl.create_default_context())
-        try:
-            client.user(server.username)
-            client.pass_(server.password)
-            count = client.stat()[0]
-            result = []
-            for i in range(count, max(count - n, 0), -1):
-                lines = client.retr(i)[1]
-                item = summarize(message_from_bytes(b'\r\n'.join(lines), policy=policy.default))
-                item['number'] = i
-                result.append(item)
-            return result
-        finally:
-            try:
-                client.quit()
-            except (OSError, poplib.error_proto):
-                pass
+        client.user(server.username)
+        client.pass_(server.password)
     except poplib.error_proto as err:
         log.warning('POP3 error: %s', err)
         raise ApiError(POP3_AUTH_FAILED, 502) from None
     except OSError as err:
         log.error('POP3 connection failed: %s', err)
         raise ApiError(POP3_CONNECT_FAILED, 502) from None
+    try:
+        yield client
+    finally:
+        try:
+            client.quit()
+        except (OSError, poplib.error_proto):
+            pass
+
+
+def sync_pop3(cfg: Config, known, limit=None, max_attachment: int = 10 * 1024 * 1024) -> dict:
+    """Messages of the POP3 account not received yet (their UIDL not in `known`), newest first, at most `limit`;
+    the messages stay on the server. `{account, total, result: [{uidl, number, size, from, to, cc, date, subject,
+    message-id, text, html, attachments}]}`."""
+    seen = set(str(k) for k in (known or []))
+    n = _limit(limit, cfg.max_fetch, 50)
+    with _pop3(cfg) as client:
+        try:
+            listing = client.uidl()[1]
+        except poplib.error_proto as err:
+            log.warning('POP3 UIDL error: %s', err)
+            raise ApiError(POP3_AUTH_FAILED, 502) from None
+        ids = []
+        for line in listing:
+            parts = line.decode('utf-8', 'replace').split(' ', 1)
+            if len(parts) == 2 and parts[1] not in seen:
+                ids.append((int(parts[0]), parts[1]))
+        ids.sort(reverse=True)
+        result = []
+        for number, uid in ids[:n]:
+            raw = b'\r\n'.join(client.retr(number)[1])
+            item = detail(message_from_bytes(raw, policy=policy.default), max_attachment)
+            item.update({'uidl': uid, 'number': number, 'size': len(raw)})
+            result.append(item)
+        return {'account': cfg.pop3.username, 'total': len(listing), 'new': len(ids), 'result': result}
+
+
+def fetch_pop3(cfg: Config, limit=None) -> list:
+    """Newest messages on the POP3 server (left on the server)."""
+    n = _limit(limit, cfg.max_fetch, 10)
+    with _pop3(cfg) as client:
+        count = client.stat()[0]
+        result = []
+        for i in range(count, max(count - n, 0), -1):
+            lines = client.retr(i)[1]
+            item = summarize(message_from_bytes(b'\r\n'.join(lines), policy=policy.default))
+            item['number'] = i
+            result.append(item)
+        return result
