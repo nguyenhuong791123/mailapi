@@ -78,7 +78,9 @@ def _smtp(server: Server, timeout: int):
                 raise ApiError(SMTP_NO_AUTH, 502)
             try:
                 client.login(server.username, server.password)
-            except smtplib.SMTPAuthenticationError as err:
+            except (smtplib.SMTPAuthenticationError, smtplib.SMTPServerDisconnected) as err:
+                # Gmail drops the connection instead of answering 535 when it refuses the account (wrong / revoked
+                # app password): a login that ends the connection is a refused login, not an unreachable server
                 log.error('SMTP login failed for %s@%s: %s', server.username, server.host, err)
                 raise ApiError(SMTP_AUTH_FAILED, 502) from None
         yield client
